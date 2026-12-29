@@ -193,8 +193,7 @@ mod tests {
         assert!(names.contains("EXPLICIT_SETTING"));
         for name in &names {
             assert!(
-                name == "EXPLICIT_SETTING"
-                    || LAUNCH_AMBIENT_ALLOWLIST.contains(&name.as_str()),
+                name == "EXPLICIT_SETTING" || LAUNCH_AMBIENT_ALLOWLIST.contains(&name.as_str()),
                 "unexpected inherited environment variable {name}"
             );
         }

@@ -264,10 +264,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .expect("clock")
             .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "giw-env-symlink-{}-{nonce}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("giw-env-symlink-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&dir).expect("scratch dir");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
             .expect("secure scratch permissions");
@@ -279,7 +277,10 @@ mod tests {
         symlink(&real, &link).expect("create symlink");
 
         let error = load(&link).expect_err("symlink must be refused");
-        assert!(error.to_string().contains("must not be a symlink"), "{error}");
+        assert!(
+            error.to_string().contains("must not be a symlink"),
+            "{error}"
+        );
 
         let _ = std::fs::remove_file(link);
         let _ = std::fs::remove_file(real);
