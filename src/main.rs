@@ -3,9 +3,28 @@
 use std::path::Path;
 
 use gha_indie_worker_cli::{args, commands, config, error::CliError, flags, runtime};
-use ores_clis_core::{EnvironmentHints, TerminalState, parse_shared_argv};
+use ores_clis_core::{parse_shared_argv, EnvironmentHints, TerminalState};
 
 fn main() {
+    if ores_clis_core::self_update::self_update_requested() {
+        ores_clis_core::self_update::run_self_update_cli(
+            ores_clis_core::self_update::SelfUpdateConfig::new(
+                "gha-indie-worker",
+                "gha-indie-worker-cli",
+                "ghaiw",
+                env!("CARGO_PKG_VERSION"),
+            ),
+        );
+    }
+
+    if std::env::args()
+        .nth(1)
+        .is_some_and(|argument| matches!(argument.as_str(), "--version" | "-V"))
+    {
+        println!("ghaiw {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     if let Err(err) = run() {
         runtime::emit_error(&err);
         std::process::exit(err.exit_code());
@@ -35,8 +54,10 @@ fn run() -> Result<(), CliError> {
         return runtime::emit_human(args::help_text());
     }
 
+    // Read this before `shared.passthrough` is moved out below.
+    let output_was_explicit = shared.output_was_explicit();
     let mut consumer_argv = Vec::with_capacity(shared.passthrough.len() + 1);
-    consumer_argv.push(argv.first().cloned().unwrap_or_else(|| "ghaiw".into()));
+    consumer_argv.push(argv.first().cloned().unwrap_or_else(|| "giw".into()));
     consumer_argv.extend(shared.passthrough);
     let (command, env) = flags::apply_cli_flags_from(
         consumer_argv,
@@ -44,7 +65,7 @@ fn run() -> Result<(), CliError> {
         Path::new(".cli-flags.toml"),
     )?;
     let mut cfg = config::Config::from_env_map(&env)?;
-    if shared.output_was_explicit() || !legacy_output_explicit {
+    if output_was_explicit || !legacy_output_explicit {
         cfg.json = resolved.json();
     }
     commands::dispatch(&cfg, command)
