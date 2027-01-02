@@ -175,7 +175,8 @@ impl IndieBuildConfig {
     }
 
     pub fn normalized_json(&self) -> Result<String, CliError> {
-        serde_json::to_string_pretty(self)
+        // The CLI protocol emitter frames one JSON record per line.
+        serde_json::to_string(self)
             .map_err(|error| config_error(format!("cannot encode normalized config: {error}")))
     }
 }
