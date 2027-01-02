@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::error::CliError;
-use crate::{http_client, proc, worker_env};
+use crate::{http_client, proc, runtime, worker_env};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
 const MAX_WAIT: Duration = Duration::from_secs(45 * 60);
@@ -35,11 +35,53 @@ pub fn run(config: &Config) -> Result<(), CliError> {
     }
     let env = worker_env::load(&worker_env::default_path())?;
     let base = config.resolve_api_base(&env.api_base());
-    let auth = env.require("BUILD_SERVER_AUTH_SECRET")?.to_string();
+    let auth = env.require("BUILD_SERVER_AUTH_SECRET")?;
 
+    let details = pull_request_details(repo, pull_request)?;
+    let (head_sha, draft) = checked_head(repo, pull_request, &details)?;
+    if draft {
+        runtime::emit_note(&format!(
+            "note: {repo}#{pull_request} is a draft; verifying it anyway"
+        ));
+    }
+    let job_id = submit_build(&base, auth, repo, head_sha, profile)?;
+    if !json {
+        runtime::emit_human(&format!(
+            "submitted {job_id} for {repo}#{pull_request} at {head_sha}"
+        ))?;
+    }
+    let status = wait_for_build(&base, auth, &job_id, json)?;
+    let succeeded = status == "succeeded";
+    if json {
+        let machine = serde_json::json!({
+            "repo": repo,
+            "pullRequest": pull_request,
+            "headSha": head_sha,
+            "jobId": job_id,
+            "status": status,
+            "succeeded": succeeded,
+        })
+        .to_string();
+        runtime::emit_machine(&machine)?;
+    } else {
+        let summary = if succeeded {
+            format!("{repo}#{pull_request} verified; the commit status is reported on GitHub")
+        } else {
+            format!("{repo}#{pull_request} did not pass ({status})\n  logs: giw status, or {base}/builds/{job_id}/logs")
+        };
+        runtime::emit_human(&summary)?;
+    }
+    if succeeded {
+        Ok(())
+    } else {
+        Err(CliError::Command(format!("verification {status}")))
+    }
+}
+
+fn pull_request_details(repo: &str, pull_request: u64) -> Result<String, CliError> {
     // One call for everything the decision needs, so the head SHA and the fork
     // check describe the same state of the pull request.
-    let details = proc::capture(
+    proc::capture(
         "gh",
         &[
             "api",
@@ -47,7 +89,14 @@ pub fn run(config: &Config) -> Result<(), CliError> {
             "--jq",
             "[.head.sha, (.head.repo.full_name // \"\"), .state, (.draft|tostring)] | @tsv",
         ],
-    )?;
+    )
+}
+
+fn checked_head<'a>(
+    repo: &str,
+    pull_request: u64,
+    details: &'a str,
+) -> Result<(&'a str, bool), CliError> {
     let fields: Vec<&str> = details.split('\t').collect();
     let [head_sha, head_repo, state, draft] = fields.as_slice() else {
         return Err(CliError::Command(format!(
@@ -66,10 +115,16 @@ pub fn run(config: &Config) -> Result<(), CliError> {
             "{repo}#{pull_request} comes from the fork {head_repo}, which this worker will not build"
         )));
     }
-    if *draft == "true" {
-        eprintln!("note: {repo}#{pull_request} is a draft; verifying it anyway");
-    }
+    Ok((head_sha, *draft == "true"))
+}
 
+fn submit_build(
+    base: &str,
+    auth: &str,
+    repo: &str,
+    head_sha: &str,
+    profile: &str,
+) -> Result<String, CliError> {
     let request = serde_json::json!({
         "jobKind": "run-profile",
         "repoUrl": format!("https://github.com/{repo}"),
@@ -81,10 +136,10 @@ pub fn run(config: &Config) -> Result<(), CliError> {
     })
     .to_string();
     let submitted = http_client::request(
-        &base,
+        base,
         "POST",
         "/builds",
-        &[("x-server-auth", auth.as_str())],
+        &[("x-server-auth", auth)],
         Some(&request),
     )?;
     if !submitted.is_success() {
@@ -93,26 +148,25 @@ pub fn run(config: &Config) -> Result<(), CliError> {
             submitted.status, submitted.body
         )));
     }
-    let job_id = http_client::json_field(&submitted.body, "id")
-        .ok_or_else(|| CliError::Command(format!("no job id in response: {}", submitted.body)))?;
-    if !json {
-        println!("submitted {job_id} for {repo}#{pull_request} at {head_sha}");
-    }
+    http_client::json_field(&submitted.body, "id")
+        .ok_or_else(|| CliError::Command(format!("no job id in response: {}", submitted.body)))
+}
 
+fn wait_for_build(base: &str, auth: &str, job_id: &str, json: bool) -> Result<String, CliError> {
     let started = Instant::now();
     let mut status = "queued".to_string();
     while started.elapsed() < MAX_WAIT {
         sleep(POLL_INTERVAL);
         let response = http_client::request(
-            &base,
+            base,
             "GET",
             &format!("/builds/{job_id}"),
-            &[("x-server-auth", auth.as_str())],
+            &[("x-server-auth", auth)],
             None,
         )?;
         if let Some(current) = http_client::json_field(&response.body, "status") {
             if current != status && !json {
-                println!("  {current}");
+                runtime::emit_human(&format!("  {current}"))?;
             }
             status = current;
             if terminal(&status) {
@@ -121,30 +175,7 @@ pub fn run(config: &Config) -> Result<(), CliError> {
         }
     }
 
-    let succeeded = status == "succeeded";
-    if json {
-        println!(
-            "{}",
-            serde_json::json!({
-                "repo": repo,
-                "pullRequest": pull_request,
-                "headSha": head_sha,
-                "jobId": job_id,
-                "status": status,
-                "succeeded": succeeded,
-            })
-        );
-    } else if succeeded {
-        println!("{repo}#{pull_request} verified; the commit status is reported on GitHub");
-    } else {
-        println!("{repo}#{pull_request} did not pass ({status})");
-        println!("  logs: giw status, or {base}/builds/{job_id}/logs");
-    }
-    if succeeded {
-        Ok(())
-    } else {
-        Err(CliError::Command(format!("verification {status}")))
-    }
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -159,5 +190,25 @@ mod tests {
         for busy in ["queued", "running", "starting"] {
             assert!(!terminal(busy), "{busy} should keep waiting");
         }
+    }
+
+    #[test]
+    fn accepts_only_open_heads_from_the_same_repository() -> Result<(), CliError> {
+        assert_eq!(
+            checked_head("example/project", 2, "abcd\tEXAMPLE/project\topen\ttrue")?,
+            ("abcd", true)
+        );
+        assert_eq!(
+            checked_head("example/project", 2, "abcd\texample/project\topen\tfalse")?,
+            ("abcd", false)
+        );
+        for record in [
+            "abcd\texample/project\tclosed\tfalse",
+            "abcd\tother/project\topen\tfalse",
+            "abcd\texample/project\topen",
+        ] {
+            assert!(checked_head("example/project", 2, record).is_err());
+        }
+        Ok(())
     }
 }

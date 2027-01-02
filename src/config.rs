@@ -116,9 +116,8 @@ mod local_ops_tests {
     }
 
     #[test]
-    fn an_explicit_api_base_beats_the_launcher_config() {
-        let explicit =
-            Config::from_env_map(&map(&[(env::API_BASE, "http://127.0.0.1:9999")])).expect("valid");
+    fn an_explicit_api_base_beats_the_launcher_config() -> Result<(), CliError> {
+        let explicit = Config::from_env_map(&map(&[(env::API_BASE, "http://127.0.0.1:9999")]))?;
         assert_eq!(
             explicit.resolve_api_base("http://127.0.0.1:18095"),
             "http://127.0.0.1:9999"
@@ -126,53 +125,56 @@ mod local_ops_tests {
         // Unset, and the compiled-in default, must both defer: neither knows
         // which port the worker was actually started on.
         for env_map in [map(&[]), map(&[(env::API_BASE, env::API_BASE_DEFAULT)])] {
-            let config = Config::from_env_map(&env_map).expect("valid");
+            let config = Config::from_env_map(&env_map)?;
             assert_eq!(
                 config.resolve_api_base("http://127.0.0.1:19000"),
                 "http://127.0.0.1:19000"
             );
         }
+        Ok(())
     }
 
     #[test]
-    fn a_repo_spec_supplies_the_pull_request_number() {
-        let config = Config::from_env_map(&map(&[(env::REPO, "owner/name#31")])).expect("valid");
+    fn a_repo_spec_supplies_the_pull_request_number() -> Result<(), CliError> {
+        let config = Config::from_env_map(&map(&[(env::REPO, "owner/name#31")]))?;
         assert_eq!(config.repo.as_deref(), Some("owner/name"));
         assert_eq!(config.pull_request, Some(31));
+        Ok(())
     }
 
     #[test]
-    fn pasted_github_pull_url_reaches_runtime_configuration() {
+    fn pasted_github_pull_url_reaches_runtime_configuration() -> Result<(), CliError> {
         let config = Config::from_env_map(&map(&[(
             env::REPO,
             "https://github.com/gha-indie-worker/gha-indie-worker.rs/pull/123",
-        )]))
-        .expect("valid GitHub pull request URL");
+        )]))?;
         assert_eq!(
             config.repo.as_deref(),
             Some("gha-indie-worker/gha-indie-worker.rs")
         );
         assert_eq!(config.pull_request, Some(123));
+        Ok(())
     }
 
     #[test]
-    fn an_explicit_pr_flag_wins_over_the_spec_suffix() {
-        let config = Config::from_env_map(&map(&[(env::REPO, "owner/name#31"), (env::PR, "42")]))
-            .expect("valid");
+    fn an_explicit_pr_flag_wins_over_the_spec_suffix() -> Result<(), CliError> {
+        let config = Config::from_env_map(&map(&[(env::REPO, "owner/name#31"), (env::PR, "42")]))?;
         assert_eq!(config.pull_request, Some(42));
+        Ok(())
     }
 
     #[test]
-    fn defaults_come_from_the_flags_contract() {
-        let config = Config::from_env_map(&map(&[])).expect("valid");
+    fn defaults_come_from_the_flags_contract() -> Result<(), CliError> {
+        let config = Config::from_env_map(&map(&[]))?;
         assert_eq!(config.tunnel_name, env::TUNNEL_NAME_DEFAULT);
         assert_eq!(config.profile, env::PROFILE_DEFAULT);
         assert!(!config.detach);
+        Ok(())
     }
 
     #[test]
-    fn missing_required_values_name_the_flag() {
-        let config = Config::from_env_map(&map(&[])).expect("valid");
+    fn missing_required_values_name_the_flag() -> Result<(), CliError> {
+        let config = Config::from_env_map(&map(&[]))?;
         assert!(config
             .require_repo()
             .unwrap_err()
@@ -188,6 +190,7 @@ mod local_ops_tests {
             .unwrap_err()
             .to_string()
             .contains("--pr"));
+        Ok(())
     }
 
     #[test]

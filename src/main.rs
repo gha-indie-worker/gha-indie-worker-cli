@@ -56,17 +56,21 @@ fn run() -> Result<(), CliError> {
 
     // Read this before `shared.passthrough` is moved out below.
     let output_was_explicit = shared.output_was_explicit();
-    let mut consumer_argv = Vec::with_capacity(shared.passthrough.len() + 1);
-    consumer_argv.push(argv.first().cloned().unwrap_or_else(|| "giw".into()));
-    consumer_argv.extend(shared.passthrough);
+    let program = argv.first().cloned().unwrap_or_else(|| "giw".into());
+    let consumer_argv = std::iter::once(program).chain(shared.passthrough).collect();
     let (command, env) = flags::apply_cli_flags_from(
         consumer_argv,
         std::env::vars().collect(),
         Path::new(".cli-flags.toml"),
     )?;
-    let mut cfg = config::Config::from_env_map(&env)?;
-    if output_was_explicit || !legacy_output_explicit {
-        cfg.json = resolved.json();
-    }
+    let cfg = config::Config::from_env_map(&env)?;
+    let cfg = if output_was_explicit || !legacy_output_explicit {
+        config::Config {
+            json: resolved.json(),
+            ..cfg
+        }
+    } else {
+        cfg
+    };
     commands::dispatch(&cfg, command)
 }

@@ -72,32 +72,32 @@ mod tests {
     }
 
     #[test]
-    fn health_command_merges_without_mutating_process_environment() {
+    fn health_command_merges_without_mutating_process_environment() -> Result<(), CliError> {
         let before = std::env::var_os("ENV_MAP_PROBE");
         let (command, env) = apply_cli_flags_from(
             vec!["cli".into(), "health".into()],
             EnvMap::from([("ENV_MAP_PROBE".into(), "keep".into())]),
             &config_path(),
-        )
-        .expect("valid flags");
+        )?;
         assert_eq!(command, Command::Health);
         assert_eq!(value(&env, "ENV_MAP_PROBE"), Some("keep"));
         assert_eq!(std::env::var_os("ENV_MAP_PROBE"), before);
+        Ok(())
     }
 
     #[test]
-    fn indiebuild_command_is_owned_by_flags_2_env() {
+    fn indiebuild_command_is_owned_by_flags_2_env() -> Result<(), CliError> {
         let (command, _) = apply_cli_flags_from(
             vec!["cli".into(), "indiebuild-validate".into()],
             EnvMap::new(),
             &config_path(),
-        )
-        .expect("valid flags");
+        )?;
         assert_eq!(command, Command::IndieBuildValidate);
+        Ok(())
     }
 
     #[test]
-    fn process_environment_beats_schema_defaults() {
+    fn process_environment_beats_schema_defaults() -> Result<(), CliError> {
         let (_, env) = apply_cli_flags_from(
             vec!["cli".into(), "health".into()],
             EnvMap::from([(
@@ -105,12 +105,12 @@ mod tests {
                 "https://env.example".into(),
             )]),
             &config_path(),
-        )
-        .expect("valid flags");
+        )?;
         assert_eq!(
             value(&env, "GHA_INDIE_WORKER_API_BASE"),
             Some("https://env.example")
         );
+        Ok(())
     }
 
     #[test]

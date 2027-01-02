@@ -32,6 +32,13 @@ fn worker_binary(env: &worker_env::WorkerEnv) -> Result<PathBuf, CliError> {
     ))
 }
 
+fn worker_credential() -> Option<(&'static str, String)> {
+    TOKEN_SOURCES.into_iter().find_map(|key| {
+        let value = std::env::var(key).ok()?;
+        (!value.trim().is_empty()).then_some((key, value))
+    })
+}
+
 pub fn up(config: &Config) -> Result<(), CliError> {
     let (json, detach) = (config.json, config.detach);
     let env_path = worker_env::default_path();
@@ -44,20 +51,13 @@ pub fn up(config: &Config) -> Result<(), CliError> {
         )));
     }
 
-    let mut vars: Vec<(String, String)> = env
+    let credential = worker_credential();
+    let token_source = credential.as_ref().map(|(name, _)| *name);
+    let vars: Vec<_> = env
         .iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .chain(credential.map(|(_, value)| ("GH_PAT".to_owned(), value)))
         .collect();
-    let mut token_source = None;
-    for key in TOKEN_SOURCES {
-        if let Ok(value) = std::env::var(key) {
-            if !value.trim().is_empty() {
-                vars.push(("GH_PAT".to_string(), value));
-                token_source = Some(key);
-                break;
-            }
-        }
-    }
 
     if !detach {
         runtime::emit_human(&format!(

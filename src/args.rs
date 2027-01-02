@@ -90,49 +90,39 @@ pub fn parse<I>(args: I) -> Result<Invocation, CliError>
 where
     I: IntoIterator<Item = String>,
 {
-    let mut command = Command::Help;
-    let mut api_base = None;
-    let mut json = false;
-    let mut items = args.into_iter().peekable();
-    if let Some(first) = items.peek() {
-        match first.as_str() {
-            "health" => {
-                command = Command::Health;
-                items.next();
-            }
-            "status" => {
-                command = Command::Status;
-                items.next();
-            }
-            "indiebuild-validate" => {
-                command = Command::IndieBuildValidate;
-                items.next();
-            }
-            "-h" | "--help" | "help" => {
-                command = Command::Help;
-                items.next();
-            }
-            other if !other.starts_with('-') => {
-                return Err(CliError::Usage(format!("unknown command {other}")));
-            }
-            _ => {}
-        }
-    }
-    for arg in items {
-        match arg.as_str() {
-            "--json" => json = true,
-            "--help" | "-h" => command = Command::Help,
-            flag if flag.starts_with("--api-base=") => {
-                api_base = Some(flag.trim_start_matches("--api-base=").to_string());
-            }
-            other => return Err(CliError::Usage(format!("unknown flag {other}"))),
-        }
-    }
-    Ok(Invocation {
-        command,
-        api_base,
-        json,
-    })
+    let initial = Invocation {
+        command: Command::Help,
+        api_base: None,
+        json: false,
+    };
+    args.into_iter()
+        .enumerate()
+        .try_fold(initial, |state, (index, arg)| {
+            let command = match arg.as_str() {
+                "health" if index == 0 => Command::Health,
+                "status" if index == 0 => Command::Status,
+                "indiebuild-validate" if index == 0 => Command::IndieBuildValidate,
+                "help" if index == 0 => Command::Help,
+                "--help" | "-h" => Command::Help,
+                "--json" => {
+                    return Ok(Invocation {
+                        json: true,
+                        ..state
+                    })
+                }
+                flag if flag.starts_with("--api-base=") => {
+                    return Ok(Invocation {
+                        api_base: Some(flag.trim_start_matches("--api-base=").to_string()),
+                        ..state
+                    });
+                }
+                other if index == 0 && !other.starts_with('-') => {
+                    return Err(CliError::Usage(format!("unknown command {other}")));
+                }
+                other => return Err(CliError::Usage(format!("unknown flag {other}"))),
+            };
+            Ok(Invocation { command, ..state })
+        })
 }
 
 pub fn help_text() -> &'static str {
@@ -172,19 +162,20 @@ mod repo_spec_tests {
     use super::*;
 
     #[test]
-    fn a_repo_spec_may_carry_the_pull_request_number() {
+    fn a_repo_spec_may_carry_the_pull_request_number() -> Result<(), CliError> {
         assert_eq!(
-            parse_repo_spec("gha-indie-worker/api.rs#31").unwrap(),
+            parse_repo_spec("gha-indie-worker/api.rs#31")?,
             ("gha-indie-worker/api.rs".to_string(), Some(31))
         );
         assert_eq!(
-            parse_repo_spec("owner/name").unwrap(),
+            parse_repo_spec("owner/name")?,
             ("owner/name".to_string(), None)
         );
+        Ok(())
     }
 
     #[test]
-    fn pasted_github_urls_preserve_repository_and_pr_identity() {
+    fn pasted_github_urls_preserve_repository_and_pr_identity() -> Result<(), CliError> {
         for (spec, expected_number) in [
             (
                 "https://github.com/gha-indie-worker/gha-indie-worker.rs/pull/123",
@@ -204,13 +195,14 @@ mod repo_spec_tests {
             ),
         ] {
             assert_eq!(
-                parse_repo_spec(spec).unwrap(),
+                parse_repo_spec(spec)?,
                 (
                     "gha-indie-worker/gha-indie-worker.rs".to_string(),
                     expected_number
                 )
             );
         }
+        Ok(())
     }
 
     #[test]
@@ -235,5 +227,25 @@ mod repo_spec_tests {
         ] {
             assert!(parse_repo_spec(bad).is_err(), "{bad} must not parse");
         }
+    }
+
+    #[test]
+    fn legacy_flags_preserve_help_and_last_value_precedence() -> Result<(), CliError> {
+        let input = [
+            "health",
+            "--api-base=first",
+            "--json",
+            "--api-base=last",
+            "-h",
+        ];
+        let parsed = parse(input.map(str::to_owned))?;
+        assert_eq!(parsed.command, Command::Help);
+        assert_eq!(parsed.api_base.as_deref(), Some("last"));
+        assert!(parsed.json);
+        assert_eq!(parse(["status".to_owned()])?.command, Command::Status);
+        assert_eq!(parse(Vec::new())?.command, Command::Help);
+        assert!(parse(["--json", "health"].map(str::to_owned)).is_err());
+        assert!(parse(["unknown".to_owned()]).is_err());
+        Ok(())
     }
 }
