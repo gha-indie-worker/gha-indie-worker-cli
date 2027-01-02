@@ -26,28 +26,35 @@ pub fn current() -> RuntimePolicy {
 pub fn emit_human(value: &str) -> Result<(), CliError> {
     let runtime = current();
     let stdout = io::stdout();
-    let mut emitter = ProtocolEmitter::new(stdout.lock(), StreamRole::Primary);
     let line = paint(
         runtime.color_stdout(),
         ColorRole::Info,
         value.trim_end_matches('\n'),
     );
-    match top_level_io(emitter.emit_primary_human_line(&line))
-        .map_err(|error| CliError::Command(format!("output failed: {error}")))?
-    {
-        EmitDisposition::Written | EmitDisposition::ConsumerClosed => Ok(()),
-    }
+    finish_primary(
+        ProtocolEmitter::new(stdout.lock(), StreamRole::Primary).emit_primary_human_line(&line),
+    )
 }
 
 pub fn emit(json: bool, human: impl std::fmt::Display, machine: &str) -> Result<(), CliError> {
-    let runtime = current();
-    let stdout = io::stdout();
-    let mut emitter = ProtocolEmitter::new(stdout.lock(), StreamRole::Primary);
-    let write = if json {
-        emitter.emit_primary_machine_record(machine)
-    } else {
-        emitter.emit_primary_human_line(&paint(runtime.color_stdout(), ColorRole::Success, human))
-    };
+    if json {
+        return emit_machine(machine);
+    }
+    let line = paint(current().color_stdout(), ColorRole::Success, human);
+    finish_primary(
+        ProtocolEmitter::new(io::stdout().lock(), StreamRole::Primary)
+            .emit_primary_human_line(&line),
+    )
+}
+
+pub(crate) fn emit_machine(machine: &str) -> Result<(), CliError> {
+    finish_primary(
+        ProtocolEmitter::new(io::stdout().lock(), StreamRole::Primary)
+            .emit_primary_machine_record(machine),
+    )
+}
+
+fn finish_primary(write: io::Result<()>) -> Result<(), CliError> {
     match top_level_io(write)
         .map_err(|error| CliError::Command(format!("output failed: {error}")))?
     {
@@ -60,8 +67,12 @@ pub fn emit_error(message: impl std::fmt::Display) {
     if !runtime.allows_log(LogLevel::Error) {
         return;
     }
+    emit_note(&paint(runtime.color_stderr(), ColorRole::Error, message));
+}
+
+pub(crate) fn emit_note(line: &str) {
     let stderr = io::stderr();
-    let mut emitter = ProtocolEmitter::new(stderr.lock(), StreamRole::Diagnostics);
-    let line = paint(runtime.color_stderr(), ColorRole::Error, message);
-    let _ = top_level_io(emitter.emit_diagnostic_line(&line));
+    let _ = top_level_io(
+        ProtocolEmitter::new(stderr.lock(), StreamRole::Diagnostics).emit_diagnostic_line(line),
+    );
 }

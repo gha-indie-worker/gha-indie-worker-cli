@@ -50,28 +50,27 @@ impl WorkerEnv {
 /// single matching pair, because a webhook secret may legitimately contain
 /// characters a shell would treat as syntax.
 pub fn parse(contents: &str) -> WorkerEnv {
-    let mut values = BTreeMap::new();
-    for line in contents.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() {
-            continue;
-        }
-        let value = value.trim();
-        let value = match (value.chars().next(), value.chars().last(), value.len()) {
-            (Some('"'), Some('"'), len) if len >= 2 => &value[1..len - 1],
-            (Some('\''), Some('\''), len) if len >= 2 => &value[1..len - 1],
-            _ => value,
-        };
-        values.insert(key.to_string(), value.to_string());
+    WorkerEnv {
+        values: contents.lines().filter_map(parse_assignment).collect(),
     }
-    WorkerEnv { values }
+}
+
+fn parse_assignment(line: &str) -> Option<(String, String)> {
+    let line = line.trim();
+    if line.starts_with('#') {
+        return None;
+    }
+    let (key, value) = line.split_once('=')?;
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let value = value.trim();
+    let literal = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
+        .unwrap_or(value);
+    Some((key.to_owned(), literal.to_owned()))
 }
 
 pub fn default_path() -> PathBuf {
@@ -125,44 +124,47 @@ fn validate_boundary(path: &Path) -> Result<(), CliError> {
     }
 
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
+    validate_parent(path, &metadata)?;
+    Ok(())
+}
 
-        let parent = path.parent().ok_or_else(|| {
-            CliError::Config(format!(
-                "worker env file {} has no containing directory",
-                path.display()
-            ))
-        })?;
-        let parent_metadata = std::fs::symlink_metadata(parent).map_err(|error| {
-            CliError::Config(format!(
-                "cannot inspect worker env directory {}: {error}",
-                parent.display()
-            ))
-        })?;
-        if parent_metadata.file_type().is_symlink() {
-            return Err(CliError::Config(format!(
-                "worker env directory {} must not be a symlink",
-                parent.display()
-            )));
-        }
-        if !parent_metadata.file_type().is_dir() {
-            return Err(CliError::Config(format!(
-                "worker env parent {} is not a directory",
-                parent.display()
-            )));
-        }
-        if let Some(problem) = unix_boundary_problem(
-            metadata.mode(),
-            metadata.uid(),
-            parent_metadata.mode(),
-            parent_metadata.uid(),
-        ) {
-            return Err(CliError::Config(format!(
-                "unsafe worker env file {}: {problem}",
-                path.display()
-            )));
-        }
+#[cfg(unix)]
+fn validate_parent(path: &Path, metadata: &std::fs::Metadata) -> Result<(), CliError> {
+    use std::os::unix::fs::MetadataExt;
+    let parent = path.parent().ok_or_else(|| {
+        CliError::Config(format!(
+            "worker env file {} has no containing directory",
+            path.display()
+        ))
+    })?;
+    let parent_metadata = std::fs::symlink_metadata(parent).map_err(|error| {
+        CliError::Config(format!(
+            "cannot inspect worker env directory {}: {error}",
+            parent.display()
+        ))
+    })?;
+    if parent_metadata.file_type().is_symlink() {
+        return Err(CliError::Config(format!(
+            "worker env directory {} must not be a symlink",
+            parent.display()
+        )));
+    }
+    if !parent_metadata.file_type().is_dir() {
+        return Err(CliError::Config(format!(
+            "worker env parent {} is not a directory",
+            parent.display()
+        )));
+    }
+    if let Some(problem) = unix_boundary_problem(
+        metadata.mode(),
+        metadata.uid(),
+        parent_metadata.mode(),
+        parent_metadata.uid(),
+    ) {
+        return Err(CliError::Config(format!(
+            "unsafe worker env file {}: {problem}",
+            path.display()
+        )));
     }
 
     Ok(())
@@ -256,25 +258,23 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn load_rejects_a_symlink_before_reading_it() {
+    fn load_rejects_a_symlink_before_reading_it() -> std::io::Result<()> {
         use std::os::unix::fs::{symlink, PermissionsExt};
         use std::time::{SystemTime, UNIX_EPOCH};
 
         let nonce = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .expect("clock")
+            .map_err(std::io::Error::other)?
             .as_nanos();
         let dir =
             std::env::temp_dir().join(format!("giw-env-symlink-{}-{nonce}", std::process::id()));
-        std::fs::create_dir(&dir).expect("scratch dir");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-            .expect("secure scratch permissions");
+        std::fs::create_dir(&dir)?;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
         let real = dir.join("real.env");
         let link = dir.join("worker.env");
-        std::fs::write(&real, "PORT=18095\n").expect("write target");
-        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600))
-            .expect("secure file permissions");
-        symlink(&real, &link).expect("create symlink");
+        std::fs::write(&real, "PORT=18095\n")?;
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600))?;
+        symlink(&real, &link)?;
 
         let error = load(&link).expect_err("symlink must be refused");
         assert!(
@@ -285,5 +285,16 @@ mod tests {
         let _ = std::fs::remove_file(link);
         let _ = std::fs::remove_file(real);
         let _ = std::fs::remove_dir(dir);
+        Ok(())
+    }
+
+    #[test]
+    fn last_assignment_wins_and_unpaired_quotes_stay_literal() {
+        let env = parse("NAME=before\n  #ignored=x\nNAME=after\n=bad\nA='\nB=\"\nC=''\n");
+        assert_eq!(env.get("NAME"), Some("after"));
+        assert_eq!(env.get("A"), Some("'"));
+        assert_eq!(env.get("B"), Some("\""));
+        assert_eq!(env.get("C"), Some(""));
+        assert_eq!(env.iter().count(), 4);
     }
 }

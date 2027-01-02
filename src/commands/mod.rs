@@ -14,10 +14,7 @@ use crate::error::CliError;
 
 pub fn dispatch(config: &Config, command: Command) -> Result<(), CliError> {
     match command {
-        Command::Help => {
-            print!("{}", crate::args::help_text());
-            Ok(())
-        }
+        Command::Help => crate::runtime::emit_human(crate::args::help_text()),
         Command::Health => health::run(config),
         Command::Status => status::run(config),
         Command::IndieBuildValidate => indiebuild_validate::run(config),

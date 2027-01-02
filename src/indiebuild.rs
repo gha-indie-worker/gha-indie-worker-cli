@@ -115,22 +115,19 @@ impl IndieBuildConfig {
             )));
         }
 
-        let mut names = HashSet::with_capacity(self.targets.len());
-        let mut client_targets = 0usize;
-        let mut server_targets = 0usize;
-        for target in &self.targets {
-            validate_target(target)?;
-            if !names.insert(target.name.as_str()) {
-                return Err(config_error(format!(
-                    "duplicate target name {:?}",
-                    target.name
-                )));
-            }
-            match target.role {
-                TargetRole::Client => client_targets += 1,
-                TargetRole::Server => server_targets += 1,
-            }
-        }
+        let names = self.targets.iter().try_fold(
+            HashSet::with_capacity(self.targets.len()),
+            |mut names, target| {
+                validate_target(target)?;
+                if !names.insert(target.name.as_str()) {
+                    return Err(config_error(format!(
+                        "duplicate target name {:?}",
+                        target.name
+                    )));
+                }
+                Ok(names)
+            },
+        )?;
         if !names.contains(self.default_target.as_str()) {
             return Err(config_error(format!(
                 "default_target {:?} does not name a declared target",
@@ -138,24 +135,26 @@ impl IndieBuildConfig {
             )));
         }
 
+        let has_client = self.targets.iter().any(|t| t.role == TargetRole::Client);
+        let has_server = self.targets.iter().any(|t| t.role == TargetRole::Server);
         match self.repository_role {
-            RepositoryRole::Client if server_targets != 0 => {
+            RepositoryRole::Client if has_server => {
                 return Err(config_error(
                     "repository_role=client cannot contain server targets".to_owned(),
                 ));
             }
-            RepositoryRole::Server if client_targets != 0 => {
+            RepositoryRole::Server if has_client => {
                 return Err(config_error(
                     "repository_role=server cannot contain client targets".to_owned(),
                 ));
             }
-            RepositoryRole::Mixed if client_targets == 0 || server_targets == 0 => {
+            RepositoryRole::Mixed if !has_client || !has_server => {
                 return Err(config_error(
                     "repository_role=mixed requires at least one client and one server target"
                         .to_owned(),
                 ));
             }
-            _ => {}
+            RepositoryRole::Client | RepositoryRole::Server | RepositoryRole::Mixed => {}
         }
         Ok(())
     }
@@ -185,10 +184,18 @@ fn validate_target(target: &Target) -> Result<(), CliError> {
     validate_token("target.name", &target.name)?;
     validate_token("target.profile", &target.profile)?;
     validate_repo_relative_path("target.path", &target.path)?;
-    validate_path_list("target.artifacts", &target.artifacts)?;
-    validate_path_list("target.cache_paths", &target.cache_paths)?;
-    validate_env_list("target.env", &target.env)?;
-    validate_env_list("target.secret_env", &target.secret_env)?;
+    validate_list(
+        "target.artifacts",
+        &target.artifacts,
+        validate_repo_relative_path,
+    )?;
+    validate_list(
+        "target.cache_paths",
+        &target.cache_paths,
+        validate_repo_relative_path,
+    )?;
+    validate_list("target.env", &target.env, validate_env_name)?;
+    validate_list("target.secret_env", &target.secret_env, validate_env_name)?;
 
     let plain = target
         .env
@@ -235,19 +242,25 @@ fn validate_token(label: &str, value: &str) -> Result<(), CliError> {
     Ok(())
 }
 
-fn validate_path_list(label: &str, values: &[String]) -> Result<(), CliError> {
+fn validate_list(
+    label: &str,
+    values: &[String],
+    validate: fn(&str, &str) -> Result<(), CliError>,
+) -> Result<(), CliError> {
     if values.len() > MAX_LIST_ITEMS {
         return Err(config_error(format!(
             "{label} can contain at most {MAX_LIST_ITEMS} entries"
         )));
     }
-    let mut unique = HashSet::with_capacity(values.len());
-    for value in values {
-        validate_repo_relative_path(label, value)?;
-        if !unique.insert(value.as_str()) {
-            return Err(config_error(format!("duplicate {label} entry {value:?}")));
-        }
-    }
+    values
+        .iter()
+        .try_fold(HashSet::with_capacity(values.len()), |mut seen, value| {
+            validate(label, value)?;
+            if !seen.insert(value.as_str()) {
+                return Err(config_error(format!("duplicate {label} entry {value:?}")));
+            }
+            Ok(seen)
+        })?;
     Ok(())
 }
 
@@ -289,31 +302,18 @@ fn validate_repo_relative_path(label: &str, value: &str) -> Result<(), CliError>
     Ok(())
 }
 
-fn validate_env_list(label: &str, values: &[String]) -> Result<(), CliError> {
-    if values.len() > MAX_LIST_ITEMS {
+fn validate_env_name(label: &str, value: &str) -> Result<(), CliError> {
+    if value.is_empty() || value.len() > MAX_NAME_BYTES {
         return Err(config_error(format!(
-            "{label} can contain at most {MAX_LIST_ITEMS} entries"
+            "{label} names must be 1-{MAX_NAME_BYTES} bytes"
         )));
     }
-    let mut unique = HashSet::with_capacity(values.len());
-    for value in values {
-        if value.is_empty() || value.len() > MAX_NAME_BYTES {
-            return Err(config_error(format!(
-                "{label} names must be 1-{MAX_NAME_BYTES} bytes"
-            )));
-        }
-        let mut chars = value.chars();
-        let first = chars.next().expect("checked non-empty");
-        if !(first.is_ascii_alphabetic() || first == '_')
-            || !chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-        {
-            return Err(config_error(format!(
-                "{label} entry {value:?} is not a valid environment variable name"
-            )));
-        }
-        if !unique.insert(value.as_str()) {
-            return Err(config_error(format!("duplicate {label} entry {value:?}")));
-        }
+    if !value.bytes().enumerate().all(|(index, ch)| {
+        ch == b'_' || ch.is_ascii_alphabetic() || (index > 0 && ch.is_ascii_digit())
+    }) {
+        return Err(config_error(format!(
+            "{label} entry {value:?} is not a valid environment variable name"
+        )));
     }
     Ok(())
 }
@@ -348,10 +348,11 @@ timeout_seconds = 1800
 "#;
 
     #[test]
-    fn accepts_strict_server_contract() {
-        let config = IndieBuildConfig::parse(SERVER).expect("valid config");
+    fn accepts_strict_server_contract() -> Result<(), CliError> {
+        let config = IndieBuildConfig::parse(SERVER)?;
         assert_eq!(config.repository_role, RepositoryRole::Server);
         assert_eq!(config.default().profile, "rust-verify");
+        Ok(())
     }
 
     #[test]
@@ -391,5 +392,28 @@ timeout_seconds = 1800
     fn rejects_env_secret_overlap() {
         let input = SERVER.replace("secret_env = []", "secret_env = [\"RUST_LOG\"]");
         assert!(IndieBuildConfig::parse(&input).is_err());
+    }
+
+    #[test]
+    fn lists_validate_entries_and_reject_duplicates() {
+        for name in ["_", "NAME_1", "a2"] {
+            assert!(validate_env_name("env", name).is_ok());
+        }
+        for name in ["", "1NAME", "A-B", "ÑAME", "a.b"] {
+            assert!(validate_env_name("env", name).is_err());
+        }
+        for invalid in [
+            SERVER.replace("[\"RUST_LOG\"]", "[\"RUST_LOG\",\"RUST_LOG\"]"),
+            SERVER.replace("artifacts = []", "artifacts = [\"file\",\"file\"]"),
+            SERVER.replace("default_target = \"server\"", "default_target = \"other\""),
+            format!(
+                "{SERVER}\n[[targets]]\n{}",
+                SERVER
+                    .split_once("[[targets]]")
+                    .map_or("", |(_, body)| body)
+            ),
+        ] {
+            assert!(IndieBuildConfig::parse(&invalid).is_err());
+        }
     }
 }

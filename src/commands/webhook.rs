@@ -50,20 +50,11 @@ pub fn plan_install(hooks: &serde_json::Value, url: &str) -> InstallPlan {
     match matching.as_slice() {
         [] => InstallPlan::Create,
         [only] => InstallPlan::Update(*only),
-        _ => InstallPlan::Conflict(matching),
+        [_, _, ..] => InstallPlan::Conflict(matching),
     }
 }
 
-pub fn install(config: &Config) -> Result<(), CliError> {
-    let json = config.json;
-    let repo = config.require_repo()?;
-    if !proc::available("gh") {
-        return Err(CliError::Config(
-            "gh is not installed. Install it with: brew install gh".into(),
-        ));
-    }
-    let env = worker_env::load(&worker_env::default_path())?;
-    let secret = env.require("BUILD_SERVER_GITHUB_WEBHOOK_SECRET")?;
+fn webhook_url(config: &Config, env: &worker_env::WorkerEnv) -> Result<String, CliError> {
     let url = match config.webhook_url.as_deref() {
         Some(url) => url.to_string(),
         None => {
@@ -84,6 +75,10 @@ pub fn install(config: &Config) -> Result<(), CliError> {
         )));
     }
 
+    Ok(url)
+}
+
+fn existing_hooks(repo: &str) -> Result<serde_json::Value, CliError> {
     let existing = proc::capture(
         "gh",
         &[
@@ -108,7 +103,11 @@ pub fn install(config: &Config) -> Result<(), CliError> {
             .unwrap_or_default(),
     );
 
-    let payload = serde_json::json!({
+    Ok(hooks)
+}
+
+fn webhook_payload(url: &str, secret: &str) -> String {
+    serde_json::json!({
         "name": "web",
         "active": true,
         "events": EVENTS,
@@ -119,8 +118,22 @@ pub fn install(config: &Config) -> Result<(), CliError> {
             "insecure_ssl": "0",
         }
     })
-    .to_string();
+    .to_string()
+}
 
+pub fn install(config: &Config) -> Result<(), CliError> {
+    let json = config.json;
+    let repo = config.require_repo()?;
+    if !proc::available("gh") {
+        return Err(CliError::Config(
+            "gh is not installed. Install it with: brew install gh".into(),
+        ));
+    }
+    let env = worker_env::load(&worker_env::default_path())?;
+    let secret = env.require("BUILD_SERVER_GITHUB_WEBHOOK_SECRET")?;
+    let url = webhook_url(config, &env)?;
+    let hooks = existing_hooks(repo)?;
+    let payload = webhook_payload(&url, secret);
     let (method, path, action) = match plan_install(&hooks, &url) {
         InstallPlan::Create => ("POST", format!("repos/{repo}/hooks"), "installed"),
         InstallPlan::Update(id) => ("PATCH", format!("repos/{repo}/hooks/{id}"), "updated"),

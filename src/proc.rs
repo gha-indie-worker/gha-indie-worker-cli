@@ -207,15 +207,15 @@ mod tests {
     }
 
     #[test]
-    fn capture_returns_trimmed_stdout() {
-        let output = capture("echo", &["hello"]).expect("echo runs");
+    fn capture_returns_trimmed_stdout() -> Result<(), CliError> {
+        let output = capture("echo", &["hello"])?;
         assert_eq!(output, "hello");
+        Ok(())
     }
 
     #[test]
-    fn stdin_input_reaches_the_child_and_nothing_else_does() {
-        let echoed =
-            capture_with_stdin("cat", &[] as &[&str], b"secret-on-stdin").expect("cat runs");
+    fn stdin_input_reaches_the_child_and_nothing_else_does() -> Result<(), CliError> {
+        let echoed = capture_with_stdin("cat", &[] as &[&str], b"secret-on-stdin")?;
         assert_eq!(echoed, "secret-on-stdin");
         // A failing child is still reported, and its message never includes
         // what was written to it.
@@ -227,6 +227,7 @@ mod tests {
         .expect_err("must fail");
         assert!(error.to_string().contains("nope"));
         assert!(!error.to_string().contains("secret-on-stdin"));
+        Ok(())
     }
 
     #[test]

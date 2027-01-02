@@ -77,20 +77,23 @@ pub fn request_bytes(
     headers: &[(&str, &str)],
     body: Option<&str>,
 ) -> Vec<u8> {
-    let mut request = format!("{method} {path} HTTP/1.0\r\nHost: {authority}\r\n");
-    for (name, value) in headers {
-        request.push_str(&format!("{name}: {value}\r\n"));
-    }
-    if let Some(body) = body {
-        request.push_str("content-type: application/json\r\n");
-        request.push_str(&format!("content-length: {}\r\n", body.len()));
-    }
-    request.push_str("\r\n");
-    let mut bytes = request.into_bytes();
-    if let Some(body) = body {
-        bytes.extend_from_slice(body.as_bytes());
-    }
-    bytes
+    let extra_headers = headers
+        .iter()
+        .map(|(name, value)| format!("{name}: {value}\r\n"))
+        .collect::<String>();
+    let payload_headers = body
+        .map(|value| {
+            format!(
+                "content-type: application/json\r\ncontent-length: {}\r\n",
+                value.len()
+            )
+        })
+        .unwrap_or_default();
+    format!(
+        "{method} {path} HTTP/1.0\r\nHost: {authority}\r\n{extra_headers}{payload_headers}\r\n{}",
+        body.unwrap_or_default()
+    )
+    .into_bytes()
 }
 
 pub fn request(
@@ -101,19 +104,19 @@ pub fn request(
     body: Option<&str>,
 ) -> Result<Response, CliError> {
     let authority = authority_of(base)?;
-    let mut stream = TcpStream::connect(&authority).map_err(|error| {
+    let stream = TcpStream::connect(&authority).map_err(|error| {
         CliError::Command(format!(
             "cannot reach the worker at {authority}: {error}. Is it running? Try: giw worker up"
         ))
     })?;
     stream.set_read_timeout(Some(TIMEOUT)).ok();
     stream.set_write_timeout(Some(TIMEOUT)).ok();
-    stream
+    (&stream)
         .write_all(&request_bytes(method, path, &authority, headers, body))
         .map_err(|error| CliError::Command(format!("failed to send request: {error}")))?;
-    stream.flush().ok();
+    (&stream).flush().ok();
     let mut raw = Vec::new();
-    stream
+    (&stream)
         .read_to_end(&mut raw)
         .map_err(|error| CliError::Command(format!("failed to read response: {error}")))?;
     parse_response(&raw)
@@ -133,52 +136,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn authority_defaults_to_port_80_but_keeps_an_explicit_one() {
+    fn authority_defaults_to_port_80_but_keeps_an_explicit_one() -> Result<(), CliError> {
+        assert_eq!(authority_of("http://127.0.0.1:18095")?, "127.0.0.1:18095");
+        assert_eq!(authority_of("http://example.test")?, "example.test:80");
         assert_eq!(
-            authority_of("http://127.0.0.1:18095").unwrap(),
-            "127.0.0.1:18095"
-        );
-        assert_eq!(
-            authority_of("http://example.test").unwrap(),
-            "example.test:80"
-        );
-        assert_eq!(
-            authority_of("http://127.0.0.1:18095/builds").unwrap(),
+            authority_of("http://127.0.0.1:18095/builds")?,
             "127.0.0.1:18095"
         );
         // https would silently send plaintext to a TLS port, so refuse it.
         assert!(authority_of("https://example.test").is_err());
+        Ok(())
     }
 
     #[test]
-    fn responses_split_on_the_header_terminator() {
+    fn responses_split_on_the_header_terminator() -> Result<(), CliError> {
         let raw =
             b"HTTP/1.1 202 Accepted\r\ncontent-type: application/json\r\n\r\n{\"id\":\"build-1\"}";
-        let response = parse_response(raw).expect("parses");
+        let response = parse_response(raw)?;
         assert_eq!(response.status, 202);
         assert_eq!(response.body, "{\"id\":\"build-1\"}");
         assert!(response.is_success());
+        Ok(())
     }
 
     #[test]
-    fn a_body_containing_blank_lines_survives() {
+    fn a_body_containing_blank_lines_survives() -> Result<(), CliError> {
         let raw = b"HTTP/1.1 200 OK\r\n\r\nfirst\n\nsecond";
-        let response = parse_response(raw).expect("parses");
+        let response = parse_response(raw)?;
         // Only the first terminator separates head from body; log output that
         // contains blank lines must not be truncated.
         assert_eq!(response.body, "first\n\nsecond");
+        Ok(())
     }
 
     #[test]
-    fn failure_statuses_are_reported_not_hidden() {
+    fn failure_statuses_are_reported_not_hidden() -> Result<(), CliError> {
         let raw = b"HTTP/1.1 401 Unauthorized\r\n\r\n{\"error\":\"unauthorized\"}";
-        let response = parse_response(raw).expect("parses");
+        let response = parse_response(raw)?;
         assert_eq!(response.status, 401);
         assert!(!response.is_success());
+        Ok(())
     }
 
     #[test]
-    fn requests_carry_the_auth_header_and_a_content_length() {
+    fn requests_carry_the_auth_header_and_a_content_length(
+    ) -> Result<(), std::string::FromUtf8Error> {
         let bytes = request_bytes(
             "POST",
             "/builds",
@@ -186,26 +188,27 @@ mod tests {
             &[("x-server-auth", "secret")],
             Some("{\"a\":1}"),
         );
-        let text = String::from_utf8(bytes).expect("utf8");
+        let text = String::from_utf8(bytes)?;
         assert!(text.starts_with("POST /builds HTTP/1.0\r\n"));
         assert!(text.contains("Host: 127.0.0.1:18095\r\n"));
         assert!(text.contains("x-server-auth: secret\r\n"));
         assert!(text.contains("content-length: 7\r\n"));
         assert!(text.ends_with("\r\n\r\n{\"a\":1}"));
+        Ok(())
     }
 
     #[test]
-    fn a_get_has_no_body_headers() {
+    fn a_get_has_no_body_headers() -> Result<(), std::string::FromUtf8Error> {
         let text = String::from_utf8(request_bytes(
             "GET",
             "/healthz",
             "127.0.0.1:18095",
             &[],
             None,
-        ))
-        .expect("utf8");
+        ))?;
         assert!(!text.contains("content-length"));
         assert!(text.ends_with("\r\n\r\n"));
+        Ok(())
     }
 
     #[test]
@@ -217,5 +220,19 @@ mod tests {
         assert_eq!(json_field("{\"n\":3}", "n"), Some("3".to_string()));
         assert_eq!(json_field("{}", "missing"), None);
         assert_eq!(json_field("not json", "id"), None);
+    }
+
+    #[test]
+    fn post_length_counts_utf8_bytes_and_an_empty_body_remains_explicit() {
+        let request = request_bytes(
+            "POST",
+            "/builds",
+            "localhost",
+            &[("a", "b"), ("c", "d")],
+            Some("π"),
+        );
+        assert_eq!(request,"POST /builds HTTP/1.0\r\nHost: localhost\r\na: b\r\nc: d\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\nπ".as_bytes());
+        let empty = request_bytes("POST", "/builds", "localhost", &[], Some(""));
+        assert!(empty.ends_with(b"content-length: 0\r\n\r\n"));
     }
 }

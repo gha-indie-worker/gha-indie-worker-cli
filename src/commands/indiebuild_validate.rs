@@ -5,7 +5,7 @@ use crate::{config::Config, error::CliError, indiebuild::IndieBuildConfig, runti
 pub fn run(config: &Config) -> Result<(), CliError> {
     let contract = IndieBuildConfig::load(&config.indiebuild_config)?;
     let machine = contract.normalized_json()?;
-    let target = contract.default();
+    let target = contract.target(&contract.default_target)?;
     let human = format!(
         "valid {}: role={:?} default_target={} profile={} platform={:?} path={}",
         config.indiebuild_config,
